@@ -56,6 +56,14 @@ t = xr.open_dataset("outputs/GB_ETYS2024_line_thermal_2024.nc")        # t.T_con
 n.loads[n.loads.carrier == "residential"]                              # base residential per bus
 ```
 
+## Example
+
+![Example output](docs/figures/example_week.png)
+
+(a, b) Demand components and 2 m air temperature at bus MANN11 in a cold January week. (c, d) On the
+400 kV overhead line SMEA4Q-STHA4B in a warm summer week, calm air on 31 July cuts the dynamic rating
+to about 460 MVA, and the conductor reaches 59 °C at the same flow. Made with `scripts/07_example_figure.py`.
+
 ## Reproduce
 
 ```bash
