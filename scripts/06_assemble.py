@@ -5,8 +5,9 @@ outputs/GB_ETYS2024_network_2024.nc   PyPSA network (pypsa >= 1.0): buses, lines
     links, shunts, generators (transmission BM units and distributed generation, hourly
     2024 output), storage, electrical loads by component, heat buses with building heat
     demand, heat-pump links with hourly COP and 2024 heating backup.
-outputs/GB_ETYS2024_bus_timeseries_2024.nc   per bus and hour: weather (T2m, RH, GHI,
-    wind2m, ...), demand components, building heat by sector and use, COPs
+outputs/GB_ETYS2024_bus_weather_2024.nc   per bus and hour: T2m, RH, Td, GHI, wind2m, ...
+outputs/GB_ETYS2024_bus_demand_2024.nc    per load bus and hour: demand components, building
+    heat by sector and use, heat-pump COPs
 outputs/GB_ETYS2024_line_thermal_2024.nc     per overhead circuit and hour: weather at the
     limiting span, dynamic and static ratings, replayed flow, conductor temperature
 outputs/GB_ETYS2024_static.xlsx              all static tables with provenance
@@ -210,15 +211,18 @@ print(n.components.buses.static.carrier.value_counts().to_dict() if hasattr(n, '
 
 # ------------------------------------------------------------------ companion time series
 bw = xr.open_dataset(os.path.join(I, 'weather', 'bus_weather.nc'))
-dsb = xr.merge([bw.rename({'bus': 'bus'}),
-                dem.drop_vars('total').rename({'bus': 'load_bus'})])
-dsb['total_electric_demand'] = dem.total.rename({'bus': 'load_bus'})
-dsb.attrs.update(description='Hourly weather at every bus (dimension bus) and demand '
-                 'components at load buses (dimension load_bus), 2024, UTC hour-beginning',
-                 sources='ERA5; FES 2024; NESO; When2Heat; see docs/methodology.md')
-fb = f'{O}/{tag}_bus_timeseries_{cfg["year"]}.nc'
-dsb.to_netcdf(fb, encoding={v: dict(zlib=True, complevel=4) for v in dsb.data_vars})
-print('bus time series:', fb, f'{os.path.getsize(fb)/1e6:.0f} MB')
+bw.attrs.update(description='Hourly weather at every bus, 2024, UTC hour-beginning',
+                source='ERA5 (Copernicus C3S), downscaled; see docs/methodology.md section 2')
+fb = f'{O}/{tag}_bus_weather_{cfg["year"]}.nc'
+bw.to_netcdf(fb, encoding={v: dict(zlib=True, complevel=6) for v in bw.data_vars})
+print('bus weather:', fb, f'{os.path.getsize(fb)/1e6:.0f} MB')
+dd = dem.rename({'total': 'total_electric_demand'})
+dd.attrs.update(description='Hourly demand components (MW), building heat (MW_th) and heat-'
+                'pump COP at load buses, 2024, UTC hour-beginning',
+                sources='FES 2024; NESO; When2Heat; see docs/methodology.md section 6')
+fd = f'{O}/{tag}_bus_demand_{cfg["year"]}.nc'
+dd.to_netcdf(fd, encoding={v: dict(zlib=True, complevel=6) for v in dd.data_vars})
+print('bus demand:', fd, f'{os.path.getsize(fd)/1e6:.0f} MB')
 
 flo = fl.p.sel(branch=lt.line.values).rename({'branch': 'line'}).drop_vars(
     ['kind', 'bus0', 'bus1', 's_nom', 'x_pu100'])

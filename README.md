@@ -41,7 +41,8 @@ The method is described in full in [`docs/methodology.md`](docs/methodology.md).
 | File | Content |
 |---|---|
 | `GB_ETYS2024_network_2024.nc` | PyPSA network (pypsa 1.0): all components and 2024 hourly series; `n.lpf()` reproduces the replay |
-| `GB_ETYS2024_bus_timeseries_2024.nc` | weather at every bus; demand components, building heat and COP at load buses |
+| `GB_ETYS2024_bus_weather_2024.nc` | hourly weather at every bus: T2m, RH, Td, GHI, wind2m, wind10m, wind_dir |
+| `GB_ETYS2024_bus_demand_2024.nc` | hourly demand components, building heat (by sector and use) and heat-pump COP at the 539 load buses |
 | `GB_ETYS2024_line_thermal_2024.nc` | per overhead circuit: weather at the limiting span, dynamic and seasonal ratings, flow, conductor temperature |
 | `GB_ETYS2024_static.xlsx` | every static table, with the provenance of each bus, generator and mapping |
 | `GB_ETYS2024_bm_metered_2024.parquet` | raw 2024 metered output of transmission BM units |
@@ -49,7 +50,8 @@ The method is described in full in [`docs/methodology.md`](docs/methodology.md).
 ```python
 import pypsa, xarray as xr
 n = pypsa.Network("outputs/GB_ETYS2024_network_2024.nc")
-w = xr.open_dataset("outputs/GB_ETYS2024_bus_timeseries_2024.nc")      # w.T2m, w.RH, w.GHI, w.wind2m
+w = xr.open_dataset("outputs/GB_ETYS2024_bus_weather_2024.nc")         # w.T2m, w.RH, w.GHI, w.wind2m
+d = xr.open_dataset("outputs/GB_ETYS2024_bus_demand_2024.nc")          # d.base_residential, d.heat_res_space, ...
 t = xr.open_dataset("outputs/GB_ETYS2024_line_thermal_2024.nc")        # t.T_conductor, t.s_dynamic
 n.loads[n.loads.carrier == "residential"]                              # base residential per bus
 ```

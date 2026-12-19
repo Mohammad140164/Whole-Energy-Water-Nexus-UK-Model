@@ -113,7 +113,7 @@ Ground elevation of buses and line spans comes from the AWS Terrain Tiles (zoom 
   two ERA5 levels: `α = ln(V100/V10)/ln 10`, clipped to [0.05, 0.45], and
   `V_h = V10 · (h/10)^α`.
 
-**Bus variables** (file `bus_timeseries`):
+**Bus variables** (file `bus_weather`):
 
 | Variable | Description |
 |---|---|
