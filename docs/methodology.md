@@ -418,7 +418,9 @@ load buses. 93 MW of peak demand on GSPs without a node is spread pro rata.
 | `cooling` | air conditioning | 0.8 × commercial + 0.2 × residential | hourly cooling degree-hours above 20 °C | 0.23 | 1.7 |
 | **total** | gross demand at GSPs | | | **283.1** | **50.3** |
 
-BDEW profiles are in local time; bank holidays are those of England and Wales 2024.
+BDEW profiles are in local time; bank holidays are those of England and Wales 2024. Where
+measured substation data exist (next section), the hourly shape of the bus total comes from
+the meters instead.
 
 **Reconciliation.** In every hour the national sum of `total` equals NESO 2024 national
 demand × 0.98 (transmission losses removed) plus modelled DG output. A single hourly
@@ -451,6 +453,73 @@ max(T − 17.3, 0), gives:
 The thresholds are the GB values of Liang, Chen and Keshav (2026). 2024 had a cool summer
 (44 cooling degree-days), so the implied cooling energy is small (0.23 TWh) and its
 uncertainty large.
+
+### Measured demand shapes (`04a_measured_demand.py`, `gbnet/measured.py`)
+
+Where a distribution network operator (DNO) publishes measured substation flows, the
+hourly shape of a bus's demand comes from the meters, not from standard profiles. In this
+version that is UK Power Networks (UKPN): the half-hourly active power through every
+132/33 kV grid transformer in its East of England (EPN) and South East (SPN) areas
+(CC BY 4.0; downloading rows needs a free account). London (LPN) is supplied mostly
+132/11 kV and is not in that dataset.
+
+1. **Location.** Each transformer is matched by site name to UKPN's site and transformer
+   registers, which give coordinates, and placed in its NESO GSP region (boundaries of
+   4 December 2025) by point in polygon. All 269 transformers are located; 221 report
+   active power.
+2. **Cleaning.** Values stuck for more than 12 h and spikes (more than 6 median absolute
+   deviations from a 25 h rolling median and more than 20% of the range) are removed; gaps
+   up to 6 h are interpolated. Only transformers with at least 85% valid hours are used
+   (180 of 221), so the set of meters behind a GSP's shape is the same all year (Three
+   Bridges, for example, stops reporting after May and is left out).
+3. **Orientation.** Some meters record import as negative. Each transformer is regressed on
+   national underlying demand (NESO ND + embedded solar + embedded wind) and on the solar
+   and wind output modelled at its GSP. A transformer whose demand coefficient is negative
+   and whose series is anti-correlated with national demand (r < −0.2) is flipped: 31 of
+   180 used. A meter that changes convention during the year shows months with r < −0.5
+   next to months with r > 0.5; those months are flipped (6 transformers; Clacton's two
+   meters, for example, are reversed from January to August).
+4. **Gaps and load transfers.** Per site, a missing transformer is filled from its own
+   series one, two or three weeks earlier or later. During an outage the remaining
+   transformers often carry the site load; if they already carry at least 80% of the usual
+   site total, nothing is added.
+5. **Embedded generation.** Transformer flows are net of the generation below them. Per GSP
+   region, with bounded least squares:
+
+       net(t) = c + a U(t) + Σ_m d_m [month m] + Σ_k e_k [local hour × day type k]
+                − b_s PV(t) − b_w W(t)
+
+   U is national underlying demand; PV and W are the capacity factors of the modelled
+   distributed solar and wind at the GSP's buses, so b_s and b_w (≥ 0) are the MW of solar
+   and wind behind the meters. The hour terms mean b_s is identified from day-to-day
+   changes in cloud, not from the daily shape. Gross demand = net + b_s PV + b_w W. For
+   example, 256 MW of solar is found behind the Norwich Main / Sallow meters and 216 MW
+   behind Bramford.
+6. **Level shifts.** Network switching that moves load to or from substations outside the
+   measured set changes the level of a region's total (Bury and Thetford in the Bramford
+   region, for example). For each region, max_level_shift is the largest change over two
+   weeks of the 14-day median of gross demand divided by national demand.
+7. **Use.** A GSP region is used if the fit has R² ≥ 0.7, net import is positive, gross
+   demand does not go below −2% of its peak, max_level_shift ≤ 0.25, and the meters cover at least 25% of the
+   region's modelled demand (the rest is 132 kV customers, 132/11 kV substations and
+   transformers without power data). Its measured hourly shape replaces the synthetic shape
+   of that GSP's share of each bus, **scaled to the same annual energy** as the FES-based
+   value, so the spatial totals stay those of FES. Heating and cooling stay modelled from
+   local weather; base = measured total − heating − cooling (not below 20% of the synthetic
+   base), split into residential, commercial and industrial by the hourly sector
+   proportions of the synthetic model. The national total is then restored by scaling the
+   base of the unmeasured parts of GB (factor 0.97–1.03).
+
+Result: 15 GSP regions, 26 buses, 9.0% of GB demand follow measured shapes
+(`measured_share` and `measured_source` per bus in the demand file). At those buses
+the demand now correlates 1.0 with the meters, against 0.85–0.93 for the synthetic shapes,
+and its day-to-day variation is that of the meters.
+
+**Extending to other DNOs.** SP Energy Networks, Electricity North West and Northern
+Powergrid publish similar half-hourly flows on the same kind of portal, and NGED publishes
+supergrid transformer flows (April 2022 to March 2023; registered users). All need free
+accounts; with keys, the same steps apply. For a year other than the measured one, the
+regression of step 5 can predict demand from weather and calendar.
 
 ### Building heat demand (MW_th) and heat pumps
 
@@ -496,6 +565,46 @@ with:
 
 The 2024 electric part of heating is already in `heating_elec_2024`.
 
+### Cooling need and air-conditioning efficiency
+
+For air-conditioning and reversible heat-pump scenarios, each load bus has the cooling
+need if its buildings were actively cooled, and hourly cooling efficiencies (EER).
+
+**Cooling need** (MW_th), residential and commercial:
+
+    Q(t) = UA × max(T_eff(t) + k_sol × GHI(t) − T_bal, 0) × occupied(t)
+
+* UA (MW/K) of each bus = its modelled space-heat demand / its heating degree-hours below
+  15.5 °C, so cooling uses the same building stock as heating.
+* T_eff = ½ air temperature + ½ its 24 h exponential average (thermal mass);
+  k_sol = 0.005 K per W/m².
+* Balance point: 21 °C residential, 18 °C commercial. These are the set-points of BEIS
+  (2021), *Cooling in the UK* (24 °C homes, 23–24 °C offices), less internal gains.
+* Occupied hours: residential 12:00–24:00 local (domestic cooling peaks in the early
+  evening, BEIS 2021), commercial 08:00–19:00 on weekdays.
+
+In 2024 weather (a cool summer) this gives 3.1 TWh_th residential (peak 31.7 GW_th) and
+4.0 TWh_th commercial (peak 21.4 GW_th).
+
+**EER** = η × Carnot between the evaporator and an air-cooled condenser at T_air + 10 K:
+
+| Variable | Technology | Evaporator | Calibration | EER at 35 °C | Seasonal 2024 |
+|---|---|---|---|---|---|
+| `eer_split_ac` | split AC / reversible air-to-air heat pump | 8 °C | seasonal 5.22 (BEIS 2021, Table 17, fixed cooling 2025) | 3.54 | 5.22 |
+| `eer_portable` | portable AC | 8 °C | seasonal 2.40 (BEIS 2021, Table 17) | 1.63 | 2.40 |
+| `eer_ashp_w7` | reversible air-to-water heat pump, fan coils | 2 °C | 3.0 at A35/W7 (typical rating) | 3.00 | 4.14 |
+| `eer_ashp_w18` | reversible air-to-water heat pump, underfloor | 13 °C | 4.3 at A35/W18 (typical rating) | 4.30 | 6.84 |
+
+`cool_full_elec_split` is the electricity if all cooling need were met by split units:
+1.4 TWh in 2024, peak 11.7 GW. The `cooling` component (0.23 TWh) is the cooling actually
+seen in 2024 national demand. Most non-domestic cooling and humidification (about 6.2 TWh
+in 2019, ECUK; 6.2 TWh by reversible air-to-air heat pumps in ECUK 2025) runs all year,
+so it is part of `base_commercial`.
+
+In the network file, each load bus also has a cooling bus with the cooling need, an
+`air_conditioning` link with hourly EER (`p_nom` 0, extendable) and a `cooling_unmet`
+source for the need that no air conditioner meets.
+
 ## 7. 2024 replay: flows and conductor temperatures (`05_power_flow_and_conductor_temperature.py`)
 
 **Injections.** Per bus and hour:
@@ -538,6 +647,12 @@ in `ofto_rating_fixes`.
   real conditions.
 * **Cooling.** Weakly identified in a cool year. The method extends directly to hot years
   by changing `year`.
+* **Measured demand.** Only UKPN's East and South East areas are measured so far (9.0% of
+  GB demand); 17 of UKPN's 32 regions fail the quality tests (mostly network switching
+  to unmeasured substations, low coverage or net export). Measured shapes are scaled to FES annual energy; their sector split is
+  modelled. Embedded generation behind the meters is estimated by regression.
+* **Cooling need.** The degree-hour model and its parameters (balance points, solar factor,
+  hours) are simple and configurable; they are not calibrated to measured cooling loads.
 * **FES spatial data.** Sector splits (R/C/I) are FES estimates per GSP. Electric-heating
   locations use the FES winter-peak excess as a proxy.
 
@@ -565,5 +680,10 @@ in `ofto_rating_fixes`.
 * Allen et al. (1998), FAO Irrigation and Drainage Paper 56.
 * Liang, Chen and Keshav (2026), *Heatwave-induced capacity bottlenecks in European
   electricity grids*, Nature Energy (GB demand temperature thresholds).
+* UK Power Networks Open Data Portal (CC BY 4.0): grid transformer operational data
+  (half-hourly), grid and primary sites, grid transformers, embedded capacity registers.
+* NESO, GIS boundaries for GB Grid Supply Points (20251204).
+* BEIS (2021), *Cooling in the UK*, Research Paper 2021/050 (AECOM, Delta-EE, University of
+  Exeter).
 * PyPSA-GB (MIT): substation coordinates, ETYS-derived mapping tables, Power Station
   Dictionary crosswalk, REPD/DUKES/TEC data files.

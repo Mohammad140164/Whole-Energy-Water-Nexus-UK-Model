@@ -90,3 +90,35 @@ def fit_temperature_response(U, T_pop, snapshots, Th=15.5, Tc=17.3):
     r2 = 1 - res.var() / d.U.values.var()
     return dict(h=beta[-2], c=beta[-1], h_se=se[-2], c_se=se[-1], r2=r2,
                 cdd_days=int((cdd > 0).sum()), cdd_sum=float(cdd.sum()))
+
+
+def cooling_need(T, GHI, snapshots_utc, UA, T_bal, k_sol, hours, weekdays_only,
+                 tz='Europe/London', tau_h=24.0):
+    """Hourly cooling thermal need (MW_th) if the buildings were actively cooled.
+
+    Degree-hour model on the building heat-loss coefficient UA (MW/K, per bus):
+        Q(t) = UA * max(T_eff(t) + k_sol * GHI(t) - T_bal, 0) * occupied(t)
+    T_eff is a 50/50 blend of air temperature and its exponential moving average
+    (time constant tau_h), for the thermal mass of the building; T_bal is the cooling
+    balance point (set-point minus internal gains); k_sol (K per W/m2) turns solar
+    irradiance into an equivalent temperature rise; occupied(t) is 1 in the local hours
+    given (and on weekdays only, if requested)."""
+    a = 1.0 / tau_h
+    ema = np.empty_like(T)
+    ema[0] = T[0]
+    for i in range(1, len(T)):
+        ema[i] = (1 - a) * ema[i - 1] + a * T[i]
+    Teff = 0.5 * T + 0.5 * ema + k_sol * GHI
+    loc = pd.DatetimeIndex(snapshots_utc).tz_localize('UTC').tz_convert(tz)
+    occ = np.isin(loc.hour, list(hours))
+    if weekdays_only:
+        occ &= loc.dayofweek < 5
+    return UA[None, :] * np.maximum(Teff - T_bal, 0.0) * occ[:, None]
+
+
+def eer(T_out, T_evap, eta, dT_cond=10.0, cap=10.0):
+    """Cooling efficiency (EER = cooling output / electricity) as a fraction eta of the
+    Carnot value between the evaporator (T_evap, C) and an air-cooled condenser at
+    T_out + dT_cond:  EER = eta (T_evap + 273.15) / (T_out + dT_cond - T_evap)."""
+    lift = np.maximum(T_out + dT_cond - T_evap, 1.0)
+    return np.minimum(eta * (T_evap + 273.15) / lift, cap)

@@ -10,9 +10,15 @@
                           period of 2024 (Elexon Insights API)
   data/raw/neso/          NESO historic demand data 2024 (national demand, embedded solar
                           and wind, interconnector flows)
+  data/raw/neso/gsp/      NESO GSP region boundaries (20251204)
+  data/raw/dno/ukpn/      UK Power Networks open data (CC BY 4.0): half-hourly grid
+                          transformer flows for the year, site and transformer registers,
+                          embedded capacity registers, LTDS table 3b, standard profiles.
+                          Rows need a free account: set UKPN_API_KEY (or run where a proxy
+                          adds the Authorization header); skipped otherwise.
   data/raw/dem/           AWS Terrain Tiles, fetched on demand by step 2
 
-Usage: python scripts/00_fetch_inputs.py [--skip-era5] [--skip-b1610]
+Usage: python scripts/00_fetch_inputs.py [--skip-era5] [--skip-b1610] [--skip-dno]
 Downloads are resumable: existing files are kept.
 """
 import argparse
@@ -193,13 +199,62 @@ def neso():
         os.path.join(RAW, 'neso', 'demanddata_2024.csv'))
 
 
+def neso_gsp():
+    import zipfile
+    d = os.path.join(RAW, 'neso', 'gsp')
+    z = f'{d}/gsp_regions_20251204.zip'
+    get('https://api.neso.energy/dataset/2810092e-d4b2-472f-b955-d8bea01f9ec0/resource/'
+        'c5647312-afab-4a58-8158-2f1efed1d7fc/download/gsp_regions_20251204.zip', z)
+    if not os.path.exists(f'{d}/gsp_regions_20251204'):
+        zipfile.ZipFile(z).extractall(f'{d}/gsp_regions_20251204')
+
+
+def ukpn():
+    import gzip
+    import urllib.parse
+    d = os.path.join(RAW, 'dno', 'ukpn')
+    os.makedirs(d, exist_ok=True)
+    B = 'https://ukpowernetworks.opendatasoft.com/api/explore/v2.1/catalog/datasets'
+    hdr = dict(UA)
+    if os.environ.get('UKPN_API_KEY'):
+        hdr['Authorization'] = 'Apikey ' + os.environ['UKPN_API_KEY']
+
+    def fetch(url, path, gz=False):
+        if os.path.exists(path):
+            return
+        body = urllib.request.urlopen(urllib.request.Request(url, headers=hdr),
+                                      timeout=1800).read()
+        if body.count(b'\n') < 2:
+            print('UKPN: no rows returned (API key missing?) for', url.split('?')[0])
+            return
+        with (gzip.open if gz else open)(path + '.tmp', 'wb') as f:
+            f.write(body)
+        os.replace(path + '.tmp', path)
+        print('ok', path)
+
+    for m in range(1, 13):
+        y2, m2 = (YEAR + 1, 1) if m == 12 else (YEAR, m + 1)
+        w = f"timestamp>=date'{YEAR}-{m:02d}-01' and timestamp<date'{y2}-{m2:02d}-01'"
+        fetch(f'{B}/ukpn-grid-transformer-operational-data-half-hourly/exports/csv?'
+              + urllib.parse.urlencode({'where': w}), f'{d}/gt_hh_{YEAR}-{m:02d}.csv.gz', gz=True)
+    for ds in ('ukpn-grid-transformers', 'grid-and-primary-sites', 'ukpn-grid-supply-points',
+               'ukpn-grid-supply-points-overview', 'ukpn-embedded-capacity-register',
+               'ukpn-embedded-capacity-register-1-under-1mw',
+               'ukpn-ltds-table-3b-load-data-true', 'ukpn-standard-profiles-electricity-demand'):
+        fetch(f'{B}/{ds}/exports/csv', f'{d}/{ds}.csv')
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('--skip-era5', action='store_true')
     ap.add_argument('--skip-b1610', action='store_true')
+    ap.add_argument('--skip-dno', action='store_true')
     a = ap.parse_args()
     pypsa_gb()
     neso()
+    neso_gsp()
+    if not a.skip_dno:
+        ukpn()
     elexon(b1610=not a.skip_b1610)
     if not a.skip_era5:
         era5()

@@ -59,6 +59,23 @@ heat:
     floor: 0.1
   hp_mix: {ashp: 0.85, gshp: 0.15}
 
+cooling:
+  # Cooling need if buildings were actively cooled, for air-conditioning and reversible
+  # heat-pump scenarios (outputs cool_*_need, eer_*). Set-points from BEIS (2021) Cooling
+  # in the UK, Appendix: 24 C domestic, 23-24 C offices; the balance point is the set-point
+  # less internal gains. UA (MW/K) of each bus comes from its modelled space-heat demand
+  # divided by its heating degree-hours below heating_balance_C.
+  heating_balance_C: 15.5
+  residential: {T_bal: 21.0, k_sol: 0.005, hours: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23], weekdays_only: false}
+  commercial: {T_bal: 18.0, k_sol: 0.005, hours: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18], weekdays_only: true}
+  # EER = eta * Carnot(T_evap, T_out + 10 K); eta set so that the seasonal value over the
+  # year's cooling need equals seer_target, or the value at 35 C equals eer_rated_A35.
+  eer:
+    split_ac: {T_evap: 8.0, seer_target: 5.22}    # BEIS 2021 Table 17, fixed cooling, 2025
+    portable: {T_evap: 8.0, seer_target: 2.40}    # BEIS 2021 Table 17, portable, 2025
+    ashp_w7: {T_evap: 2.0, eer_rated_A35: 3.0}    # reversible air-to-water, fan coils (typical EN 14511 A35/W7)
+    ashp_w18: {T_evap: 13.0, eer_rated_A35: 4.3}  # reversible air-to-water, underfloor (typical A35/W18)
+
 dg:
   # Annual energy of 'other' distributed generation (gas CHP and engines, OCGT, diesel,
   # biomass, waste, landfill gas, AD), FES 2024 Data Workbook ES1, Counterfactual, 2024.

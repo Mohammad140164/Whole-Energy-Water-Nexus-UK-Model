@@ -73,7 +73,7 @@ print(f'OFTO ratings raised to replayed peak flow: {len(fixes)}')
 n = pypsa.Network()
 n.set_snapshots(snap)
 n.name = 'GB transmission network, ETYS 2024, weather and demand year 2024'
-for c in ['AC', 'DC', 'heat']:
+for c in ['AC', 'DC', 'heat', 'cooling']:
     n.add('Carrier', c)
 
 bcols = ['site_code', 'site_name', 'licensee', 'is_offshore', 'location_source', 'elevation']
@@ -201,6 +201,26 @@ if 'heat_pump' not in n.carriers.index:
 # 2024 heat supply other than electricity (mostly gas boilers)
 n.add('Generator', [f'{b} heat boiler' for b in lb], bus=hb, carrier='gas_boiler',
       p_nom=np.ceil(H.max(axis=0) * 1.1), marginal_cost=35.0, connection='heat')
+# building cooling: one cooling bus per load bus with the cooling need if all buildings
+# were actively cooled (MW_th); an air-conditioning / reversible air-to-air heat-pump link
+# with hourly EER (p_nom 0, extendable, for uptake scenarios); and 'cooling_unmet' for the
+# need that no AC meets (most buildings in 2024; passive measures or discomfort).
+cb = [f'{b} cool' for b in lb]
+n.add('Bus', cb, carrier='cooling', x=buses.x.reindex(lb).values,
+      y=buses.y.reindex(lb).values, v_nom=1.0)
+Qc = dem.cool_res_need.values + dem.cool_com_need.values
+n.add('Load', [f'{b} cooling need' for b in lb], bus=cb, carrier='cooling_need')
+n.loads_t.p_set[[f'{b} cooling need' for b in lb]] = Qc
+ac = [f'{b} air conditioning' for b in lb]
+n.add('Link', ac, bus0=lb, bus1=cb, carrier='air_conditioning', p_nom=0.0,
+      p_nom_extendable=True, capital_cost=0.0)
+n.links_t.efficiency = pd.concat([n.links_t.efficiency, pd.DataFrame(
+    np.clip(dem.eer_split_ac.values, 1.0, 10.0), index=snap, columns=ac)], axis=1)
+n.add('Generator', [f'{b} cooling unmet' for b in lb], bus=cb, carrier='cooling_unmet',
+      p_nom=np.ceil(Qc.max(axis=0) * 1.1) + 1.0, marginal_cost=0.0, connection='cooling')
+for c in ('air_conditioning', 'cooling_unmet', 'cooling', 'cooling_need'):
+    if c not in n.carriers.index:
+        n.add('Carrier', c)
 n.meta = dict(source='github.com/mohammad140164/whole-energy-water-nexus-uk-model',
               year=cfg['year'], docs='docs/methodology.md')
 fn = f'{O}/{tag}_network_{cfg["year"]}.nc'
@@ -240,7 +260,8 @@ print('line thermal:', fln, f'{os.path.getsize(fln)/1e6:.0f} MB')
 bsum = pd.DataFrame({f'{v}_GWh': dem[v].sum('snapshot').values / 1e3
                      for v in list(COMP) + ['total', 'heat_res_space', 'heat_res_water',
                                             'heat_com_space', 'heat_com_water',
-                                            'heat_ind_space', 'hp_full_elec']},
+                                            'heat_ind_space', 'hp_full_elec', 'cool_res_need',
+                                            'cool_com_need', 'cool_full_elec_split']},
                     index=lb).round(2)
 bsum['peak_total_MW'] = dem.total.max('snapshot').values.round(1)
 gsum = gens.groupby(['connection', 'carrier']).agg(n=('name', 'size'), p_nom_MW=('p_nom', 'sum'),
@@ -267,7 +288,8 @@ readme = pd.DataFrame({'item': [
     'Per load bus: base residential / commercial / industrial, electric heating 2024, '
     'cooling; reconciled hourly to NESO national demand 2024',
     'Heat buses: total building heat demand (When2Heat method, FES 2024 totals), heat-pump '
-    'links with hourly COP, gas-boiler backup for 2024 supply',
+    'links with hourly COP, gas-boiler backup for 2024 supply; cooling buses: cooling need if '
+    'all buildings were cooled, air-conditioning links with hourly EER, unmet-cooling source',
     'Inputs keep their licences (NESO Open Data Licence, Elexon BMRS licence, Copernicus '
     'licence for ERA5, MIT for When2Heat parameters, OGL for DESNZ); see README']})
 fx = f'{O}/{tag}_static.xlsx'

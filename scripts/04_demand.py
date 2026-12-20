@@ -108,6 +108,33 @@ hp_full = space_tot * ic_space + water_tot * ic_water
 cop_space_ashp = sk['radiator'] * cA_r + sk['floor'] * cA_f
 cop_space_gshp = sk['radiator'] * cG_r + sk['floor'] * cG_f
 
+# ------------------------------------------------------------------ cooling need and EER
+CC = cfg['cooling']
+GHI = bw.GHI.sel(bus=loadbus).values.astype('float64')
+dh_heat = np.maximum(CC['heating_balance_C'] - T, 0).sum(axis=0)          # K h per bus
+UA_res = heat['heat_res_space'].sum(axis=0) / np.maximum(dh_heat, 1.0)     # MW/K
+UA_com = (heat['heat_com_space'] + heat['heat_ind_space']).sum(axis=0) / np.maximum(dh_heat, 1.0)
+cool_need = {}
+for key, UA in (('res', UA_res), ('com', UA_com)):
+    c = CC['residential' if key == 'res' else 'commercial']
+    cool_need[key] = DM.cooling_need(T, GHI, snap, UA, c['T_bal'], c['k_sol'], c['hours'],
+                                     c['weekdays_only'], cfg['tz'])
+Qc = cool_need['res'] + cool_need['com']
+eers = {}
+for tech, c in CC['eer'].items():
+    e1 = DM.eer(T, c['T_evap'], 1.0, cap=1e9)
+    if 'seer_target' in c:
+        eta = c['seer_target'] * (Qc / e1).sum() / max(Qc.sum(), 1e-9)
+    else:
+        eta = c['eer_rated_A35'] / float(DM.eer(np.array(35.0), c['T_evap'], 1.0, cap=1e9))
+    eers[tech] = DM.eer(T, c['T_evap'], eta)
+    seas = Qc.sum() / max((Qc / eers[tech]).sum(), 1e-9)
+    print(f'EER {tech}: eta {eta:.3f}, at 35 C {float(DM.eer(np.array(35.0), c["T_evap"], eta)):.2f},'
+          f' seasonal {seas:.2f}')
+print(f"cooling need if fully cooled: residential {cool_need['res'].sum()/1e6:.1f} TWh_th "
+      f"(peak {cool_need['res'].sum(axis=1).max()/1e3:.1f} GW), commercial "
+      f"{cool_need['com'].sum()/1e6:.1f} TWh_th (peak {cool_need['com'].sum(axis=1).max()/1e3:.1f} GW)")
+
 # ------------------------------------------------------------------ national target
 nh = pd.read_parquet(os.path.join(P['interim'], 'generators', 'neso_demand_hourly.parquet'))
 pdg = pd.read_parquet(os.path.join(P['interim'], 'generators', 'p_dg.parquet'))
@@ -176,6 +203,74 @@ k = base_nat / a_tot
 base = {s: (k * a_s[s])[:, None] * W[s][None, :] for s in ('res', 'com', 'ind')}
 print('hourly base scaling k: mean %.3f, min %.3f, max %.3f' % (k.mean(), k.min(), k.max()))
 
+# ------------------------------------------------------------------ measured GSP demand
+# Where a DNO publishes measured substation flows (step 04a), the bus's demand from that
+# GSP follows the measured hourly shape (gross of embedded solar and wind), scaled to the
+# same annual energy as the FES-based value above. Heating and cooling stay modelled from
+# local weather; base = measured total - heating - cooling, split into sectors by the
+# hourly sector proportions above. The national total is restored by scaling the base of
+# the parts of GB that are not measured, so sum(total) = U(t) still holds.
+meas_src = np.full(nb, '', dtype=object)
+meas_frac = np.zeros(nb)
+mfile = os.path.join(P['interim'], 'measured', f"gsp_measured_gross_{cfg['year']}.parquet")
+mcfg = cfg.get('demand', {}).get('measured', {})
+if mcfg.get('use', True) and os.path.exists(mfile):
+    G = pd.read_parquet(mfile)
+    S = pd.read_csv(os.path.join(P['interim'], 'measured', 'gsp_measured_summary.csv'))
+    good = S[(S.fit_r2 >= mcfg.get('min_fit_r2', 0.7)) & (S.net_TWh > 0)
+             & (S.min_gross_MW >= -0.02 * S.peak_gross_MW)
+             & (S.max_level_shift <= mcfg.get('max_level_shift', 0.25))]
+    sumtypes = a[a.type.isin(['R', 'E', 'C', 'I', 'T', 'Z'])]
+    bf = sumtypes.groupby(['bus', 'gsp_id']).summer.sum()
+    frac = (bf / bf.groupby(level='bus').transform('sum')).fillna(0.0)
+    bidx = {b: i for i, b in enumerate(loadbus)}
+    base_syn = base['res'] + base['com'] + base['ind']
+    total_syn = base_syn + eheat + cooling
+    E_bus = total_syn.sum(axis=0)
+    meas_part = np.zeros_like(total_syn)
+    syn_frac = np.ones(nb)
+    used = []
+    for _, r in good.iterrows():
+        gs = r.model_gsps.split(';')
+        f_b = np.zeros(nb)
+        for (b, g), v in frac.items():
+            if g in gs and b in bidx:
+                f_b[bidx[b]] += v
+        E_model = float((f_b * E_bus).sum())
+        cover = r.gross_TWh * 1e6 / max(E_model, 1e-9)
+        if cover < mcfg.get('min_coverage', 0.25):
+            continue
+        shape = G[r.gsp_region].values / G[r.gsp_region].values.sum()
+        meas_part += shape[:, None] * (f_b * E_bus)[None, :]
+        syn_frac -= f_b
+        for i in np.nonzero(f_b)[0]:
+            meas_src[i] = (meas_src[i] + ';' if meas_src[i] else '') + f'UKPN:{r.gsp_region}'
+        used.append(dict(gsp_region=r.gsp_region, coverage=cover, buses=int((f_b > 0).sum())))
+    syn_frac = np.clip(syn_frac, 0.0, 1.0)
+    meas_frac = 1.0 - syn_frac
+    tot_new = meas_part + syn_frac[None, :] * total_syn
+    base_new = tot_new - eheat - cooling
+    floor = 0.2 * np.maximum(base_syn, 0)
+    n_floor = int((base_new < floor).sum())
+    base_new = np.maximum(base_new, floor)
+    # restore the national total through the base of the unmeasured share of each bus
+    resid = U - (base_new + eheat + cooling).sum(axis=1)
+    adj_w = syn_frac[None, :] * base_syn
+    k2 = 1.0 + resid / adj_w.sum(axis=1)
+    base_new = base_new + adj_w * (k2 - 1.0)[:, None]
+    ann = {s: np.maximum(base[s], 0).sum(axis=0) for s in base}
+    ann_t = sum(ann.values())
+    ok = base_syn > 1e-3
+    share = {s: np.where(ok, np.maximum(base[s], 0) / np.where(ok, base_syn, 1.0),
+                         (ann[s] / np.where(ann_t > 0, ann_t, 1.0))[None, :]) for s in base}
+    base = {s: base_new * share[s] for s in base}
+    pd.DataFrame(used).to_csv(f'{out}/measured_regions_used.csv', index=False)
+    print(f'measured GSP regions used: {len(used)}, buses with a measured share: '
+          f'{int((meas_frac > 0).sum())}, demand-weighted measured share of GB: '
+          f'{(meas_frac * E_bus).sum() / E_bus.sum():.1%}; hours floored: {n_floor}; '
+          f'unmeasured base scaling k2: mean {k2.mean():.3f}, min {k2.min():.3f}, '
+          f'max {k2.max():.3f}')
+
 # ------------------------------------------------------------------ write
 f32 = lambda x: x.astype('float32')                            # noqa: E731
 total = base['res'] + base['com'] + base['ind'] + eheat + cooling
@@ -202,9 +297,27 @@ data = dict(
     cop_gshp_space=(f32(cop_space_gshp), '-', 'GSHP COP, space heating emitter mix'),
     cop_ashp_water=(f32(cA_w), '-', 'ASHP COP, hot water at 50 C'),
     cop_gshp_water=(f32(cG_w), '-', 'GSHP COP, hot water at 50 C'),
+    cool_res_need=(f32(cool_need['res']), 'MW_th', 'residential cooling need if all homes '
+                   'were actively cooled (set-point 24 C, see config cooling)'),
+    cool_com_need=(f32(cool_need['com']), 'MW_th', 'commercial and industrial buildings '
+                   'cooling need if all were actively cooled'),
+    cool_full_elec_split=(f32(Qc / eers['split_ac']), 'MW', 'electricity if all cooling '
+                          'need were met by split air conditioners / air-to-air heat pumps'),
+    eer_split_ac=(f32(eers['split_ac']), '-', 'EER, split AC or reversible air-to-air heat '
+                  'pump (seasonal 5.22, BEIS 2021)'),
+    eer_portable=(f32(eers['portable']), '-', 'EER, portable AC (seasonal 2.40, BEIS 2021)'),
+    eer_ashp_w7=(f32(eers['ashp_w7']), '-', 'EER, reversible air-to-water heat pump, 7 C '
+                 'chilled water (fan coils)'),
+    eer_ashp_w18=(f32(eers['ashp_w18']), '-', 'EER, reversible air-to-water heat pump, 18 C '
+                  'chilled water (underfloor / chilled ceiling)'),
 )
 ds = xr.Dataset({k: (('snapshot', 'bus'), v, dict(units=u, description=d))
                  for k, (v, u, d) in data.items()}, coords=dict(snapshot=snap, bus=loadbus))
+ds['measured_share'] = (('bus',), meas_frac.astype('float32'),
+                        dict(units='-', description='share of the bus demand whose hourly '
+                             'shape comes from measured DNO substation flows'))
+ds['measured_source'] = (('bus',), meas_src.astype(str),
+                         dict(description='DNO and GSP region of the measured shape'))
 ds.attrs.update(target='sum over buses of total = 0.98 x NESO National Demand + modelled DG')
 ds.to_netcdf(f'{out}/demand.nc', encoding={k: dict(zlib=True, complevel=4) for k in data})
 summ = pd.DataFrame({k: [float(v[0].sum()) / 1e6, float(v[0].sum(axis=1).max()) / 1e3]
