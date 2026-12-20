@@ -43,6 +43,24 @@ network (NESO ETYS 2024) for every hour of 2024. It contains:
 
 The method is described in full in [`docs/methodology.md`](docs/methodology.md).
 
+![Network map](docs/figures/network_map.png)
+
+## Quick start
+
+With the files of `outputs/` in place:
+
+```bash
+pip install "pypsa<1.1" xarray netcdf4
+python scripts/run_example.py 2024-07-31 BOLN11
+```
+
+This loads the network, runs a linear power flow for every hour of the day with the
+2024 dispatch, lists the circuits most loaded against their hourly (dynamic) rating, and
+prints the demand components, weather and cooling efficiency at one bus. Loading the
+year-long network takes a few minutes. Change the date or the bus to look elsewhere; bus
+names are in the `buses` sheet of `GB_ETYS2024_static.xlsx`. `scripts/09_network_map.py`
+draws the map above.
+
 ## Outputs (`outputs/`, built by the scripts; not tracked in git)
 
 | File | Content |
